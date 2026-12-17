@@ -29,6 +29,12 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 # characters would be exceeded. Context size dominates generation latency.
 MAX_CONTEXT_CHARS = _env_int("MAX_CONTEXT_CHARS", 8000)
 
+# --- Reranking -------------------------------------------------------------
+# Hybrid search fetches RERANK_CANDIDATES cheaply, then a cross-encoder reads
+# each (question, chunk) pair and only the best `top_k` reach the prompt.
+RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-base")
+RERANK_CANDIDATES = _env_int("RERANK_CANDIDATES", 20)
+
 # --- OpenSearch ------------------------------------------------------------
 OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "localhost")
 OPENSEARCH_PORT = _env_int("OPENSEARCH_PORT", 9200)
