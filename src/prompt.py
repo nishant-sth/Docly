@@ -25,6 +25,22 @@ def format_context(chunks: List[str]) -> str:
     return "\n\n".join(f"[{i}] {chunk}" for i, chunk in enumerate(chunks, start=1))
 
 
+def fit_context(chunks: List[str], max_chars: int) -> List[str]:
+    """Keep the best-ranked chunks that fit in `max_chars`.
+
+    The first chunk is always kept, even when it is longer than the budget:
+    an empty context would silently turn a document question into an open one.
+    """
+    kept: List[str] = []
+    used = 0
+    for chunk in chunks:
+        if kept and used + len(chunk) > max_chars:
+            break
+        kept.append(chunk)
+        used += len(chunk)
+    return kept
+
+
 def build_messages(
     query: str,
     context_chunks: Optional[List[str]] = None,

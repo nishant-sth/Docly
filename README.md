@@ -91,6 +91,20 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
+## Retrieval evaluation
+
+[`eval/questions.jsonl`](eval/questions.jsonl) holds 20 questions with their
+expected answer, page and a verbatim evidence phrase. The harness reports
+recall@k and MRR for BM25, kNN and hybrid, sweeps the blend weights and measures
+search latency:
+
+```bash
+python scripts/evaluate_retrieval.py
+```
+
+Measured results and what they mean are in
+[`implementation_guide.md`](implementation_guide.md#11-retrieval-evaluation--measured-phase-2).
+
 ---
 
 ## Project structure
@@ -131,6 +145,7 @@ environment variables:
 | `OLLAMA_MODEL` | `qwen2.5:3b` | chat model |
 | `OPENSEARCH_HOST` / `OPENSEARCH_PORT` | `localhost` / `9200` | cluster address |
 | `OPENSEARCH_INDEX` | `documents` | index name |
+| `MAX_CONTEXT_CHARS` | `8000` | characters of retrieved context sent to the model |
 
 Changing the embedding model or dimension requires recreating the index, then
 re-uploading the documents.

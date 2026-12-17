@@ -12,8 +12,8 @@
 |---|---|---|
 | **0** | Clean baseline: delete dead code, one config file, tests, honest docs | ✅ Done (2026-12-17) |
 | **1** | Ingestion you can explain: token chunking, page numbers, idempotent re-upload | ✅ Done (2026-12-17) |
-| **2** | Retrieval you can defend: a small eval set, BM25 vs vector vs hybrid, tuned weights | ⬜ Next |
-| **3** | Better retrieval: cross-encoder reranking, multi-query, MMR | ⬜ Planned |
+| **2** | Retrieval you can defend: a small eval set, BM25 vs vector vs hybrid, tuned weights | ✅ Done (2026-12-17) |
+| **3** | Better retrieval: cross-encoder reranking, multi-query, MMR | ⬜ Next |
 | **4** | Grounded answers with citations + refusal when the answer isn't in the docs | ⬜ Planned |
 | **5** | Evaluation harness: recall@k / MRR + LLM-as-judge faithfulness, run in CI | ⬜ Planned |
 | **6** | Production hardening: API layer, health checks, limits, logging, deploy | ⬜ Planned |
@@ -130,7 +130,7 @@ OpenSearch.
 | **mpnet-base, 768-d, L2-normalised** | strong general-purpose retrieval quality, runs on CPU, no API cost | 420 MB model, ~22 s to embed a 40-page PDF on CPU |
 | **`cosinesimil` + normalised vectors** | with unit vectors, cosine and L2 rank identically; explicit space = no surprises | must re-normalise any new model's output |
 | **One index, hybrid query** | keyword and semantic recall different things; BM25 catches names/acronyms, kNN catches paraphrase | needs the normalization pipeline; two scores must be scaled |
-| **Weights 0.3 BM25 / 0.7 kNN** | a semantic-first default for prose documents | **unmeasured** until Phase 2 — this is exactly what the eval set is for |
+| **Weights 0.5 BM25 / 0.5 kNN** | measured best of three settings on the Phase 2 eval set (recall@1 0.75, MRR 0.81) | keyword and vector scores are min-max normalised before blending; the winning weights are one `PUT` away from the default |
 | **Grounded system prompt + refusal** | answers must come from the user's documents; saying "not found" beats hallucinating | weaker answers on questions the docs only partly cover |
 | **Streaming** | first token in ~1 s feels far better than a 30 s blank screen | harder error handling mid-stream |
 | **Last 10 messages of history** | follow-up questions ("and its complexity?") need context | costs prompt tokens; long sessions get truncated, not summarised (Phase 4) |
@@ -196,7 +196,8 @@ docker compose ... exec -T web python -m pytest -q
 
 Everything in `src/constants.py` is overridable, e.g.
 `OPENSEARCH_HOST`, `OPENSEARCH_INDEX`, `OLLAMA_MODEL`, `EMBEDDING_MODEL`,
-`EMBEDDING_DIMENSION`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `UPLOAD_DIR`, `LOG_FILE`.
+`EMBEDDING_DIMENSION`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `MAX_CONTEXT_CHARS`,
+`UPLOAD_DIR`, `LOG_FILE`.
 
 > Changing `EMBEDDING_MODEL`/`EMBEDDING_DIMENSION` requires recreating the index
 > (dimension is fixed at index creation). `delete_index()` then re-upload.
@@ -295,6 +296,10 @@ Checkpoint
 
 Done when: `python scripts/evaluate_retrieval.py` prints a table you can paste
 into an interview answer, and the default weights are the ones that won.
+
+**Result (2026-12-17):** done — 20 questions, three modes, three weight
+settings. Hybrid at 0.5/0.5 is now the default; measured tables and the two
+remaining misses are in §11.
 
 ---
 
@@ -583,3 +588,80 @@ RAG → show the difference → show `pytest -q`.
 - Added `tests/test_chunking.py`; suite is now 14 tests (`pytest -q` → 14 passed).
 - Re-indexed both sample PDFs (44 + 101 chunks) and confirmed each top-3 hit's
   opening text appears on its recorded page.
+
+**2026-12-17 — Phase 2 complete**
+- Added `eval/questions.jsonl`: 20 questions (10 per sample PDF), each with the
+  expected answer, its page and a verbatim evidence phrase; every phrase was
+  checked against the extracted page text before use.
+- Added `scripts/evaluate_retrieval.py`: recall@1/3/5/10 + MRR for BM25, kNN and
+  hybrid, a weight sweep over three settings, and search latency per k.
+- Tuned the blend from 0.3/0.7 to **0.5/0.5** (recall@1 0.65 → 0.75, MRR
+  0.76 → 0.81). `ensure_search_pipeline` now rewrites cluster state when the
+  weights in code change, so the default is not silently stale.
+- Added the context budget: `MAX_CONTEXT_CHARS` (8000) trims retrieved chunks in
+  rank order via `fit_context`, with two unit tests.
+- Suite is now 16 tests; measured numbers are in §11.
+
+---
+
+## 11. Retrieval evaluation — measured (Phase 2)
+
+Setup: 20 questions over the two sample PDFs (10 each), 145 indexed chunks of
+256 tokens, `all-mpnet-base-v2` embeddings, hybrid query against index
+`documents`. A retrieved chunk counts as relevant only when it comes from the
+expected document **and contains the question's verbatim evidence phrase** —
+stricter than "same page", and it needs no hand-labelled chunk ids.
+
+Run it inside the app container (it needs the index and the embedding model):
+
+```bash
+python scripts/evaluate_retrieval.py
+```
+
+### Mode comparison
+
+| mode | recall@1 | recall@3 | recall@5 | recall@10 | MRR |
+|---|---|---|---|---|---|
+| BM25 | 0.75 | 0.85 | 0.85 | 0.90 | 0.81 |
+| kNN | 0.60 | 0.85 | 0.85 | 0.90 | 0.71 |
+| hybrid | **0.75** | 0.85 | **0.90** | 0.90 | **0.81** |
+
+### Hybrid weight sweep (BM25 / kNN)
+
+| weights | recall@1 | recall@3 | recall@5 | recall@10 | MRR |
+|---|---|---|---|---|---|
+| 0.3 / 0.7 (old default) | 0.65 | 0.85 | 0.90 | 0.90 | 0.76 |
+| **0.5 / 0.5 (new default)** | **0.75** | 0.85 | 0.90 | 0.90 | **0.81** |
+| 0.2 / 0.8 | 0.60 | 0.85 | 0.90 | 0.90 | 0.72 |
+
+### Search latency (hybrid, 20 questions)
+
+| top_k | mean ms |
+|---|---|
+| 1 | 7 |
+| 3 | 9 |
+| 5 | 11 |
+| 10 | 11 |
+
+### What the numbers say
+
+- **Hybrid ≥ either single mode at every k**, and at 0.5/0.5 it matches BM25's
+  recall@1 while keeping kNN's semantic reach (recall@5 0.90 vs 0.85). That is
+  the measured justification for keeping two retrievers.
+- **BM25 wins on exact strings** (numbers, symbols: `Pdrop`, `28.4`, `N= 6`).
+  **kNN wins on paraphrases** ("what helps gradients flow" → residual
+  connections). Equal weights are the best compromise on this set; a
+  keyword-heavy corpus would move the weight back toward BM25.
+- **Two questions are missed even at k=10:** `attn-02` (`dmodel = 512`) and
+  `attn-08` (28.4 BLEU). Both live in chunks dominated by numbers and table
+  fragments: BM25 has no distinctive terms to score and kNN reads them as
+  generic architecture prose. This is a *chunking* problem (tables split into
+  numeric soup), not a fusion problem — the fix to test in Phase 3 is
+  reranking, plus smaller chunks for tables.
+- **recall@5 = 0.90** means 18 of 20 questions get a passage containing the
+  answer into the five chunks sent to the model; the two misses are answered
+  only if the model already knows them, which the grounded prompt forbids. That
+  is the honest user-facing consequence.
+- **Latency is not the bottleneck** (≈10 ms). Generation is: `MAX_CONTEXT_CHARS`
+  now caps context at 8000 characters (~5 chunks) in rank order, so a higher
+  `top_k` cannot silently make answers 3× slower.

@@ -24,6 +24,11 @@ CHUNK_OVERLAP_TOKENS = _env_int("CHUNK_OVERLAP_TOKENS", 32)
 # --- Chat model (served by Ollama) -----------------------------------------
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 
+# --- Context budget --------------------------------------------------------
+# Retrieved chunks are added to the prompt in rank order until this many
+# characters would be exceeded. Context size dominates generation latency.
+MAX_CONTEXT_CHARS = _env_int("MAX_CONTEXT_CHARS", 8000)
+
 # --- OpenSearch ------------------------------------------------------------
 OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "localhost")
 OPENSEARCH_PORT = _env_int("OPENSEARCH_PORT", 9200)

@@ -17,6 +17,7 @@ from src.ingestion import (
 )
 from src.ocr import extract_pages
 from src.opensearch import get_opensearch_client
+from src.theme import render_page_header
 from src.utils import setup_logging, sha256_bytes
 
 setup_logging()
@@ -52,11 +53,11 @@ def render_flash() -> None:
 
 
 def render_upload_page() -> None:
-    st.title("Upload Documents")
-    st.markdown(
-        '<p style="color: var(--text-muted); margin-top: -0.5rem; margin-bottom: 1.5rem;">'
-        "Add PDF documents to your knowledge base for AI-powered Q&amp;A</p>",
-        unsafe_allow_html=True,
+    render_page_header(
+        "Your knowledge base",
+        "Upload PDFs to index them for hybrid search. Each chunk keeps its page, "
+        "so every answer can be traced back to the source.",
+        "Documents",
     )
     render_flash()
 
@@ -76,18 +77,18 @@ def render_upload_page() -> None:
     documents = list_documents(client)
 
     # --- Add new documents -------------------------------------------------
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="card-header"><span class="card-title">Add New Documents</span></div>',
-        unsafe_allow_html=True,
-    )
-    uploaded_files = st.file_uploader(
-        "Drag and drop PDF files here, or click to browse",
-        type="pdf",
-        accept_multiple_files=True,
-        label_visibility="collapsed",
-    )
-    st.markdown("</div>", unsafe_allow_html=True)
+    with st.container(border=True, key="upload_card"):
+        st.markdown(
+            '<div class="card-header"><span class="card-title">Add new documents</span>'
+            '<span class="stat-badge">PDF</span></div>',
+            unsafe_allow_html=True,
+        )
+        uploaded_files = st.file_uploader(
+            "Drag and drop PDF files here, or click to browse",
+            type="pdf",
+            accept_multiple_files=True,
+            label_visibility="collapsed",
+        )
 
     if uploaded_files:
         existing = {document["name"] for document in documents}
@@ -119,56 +120,53 @@ def render_upload_page() -> None:
 
     # --- Documents already in the index -----------------------------------
     if not documents:
-        st.markdown(
-            """
-            <div class="card">
+        with st.container(border=True, key="empty_card"):
+            st.markdown(
+                """
                 <div class="empty-state">
                     <div class="empty-state-icon">📄</div>
-                    <h3 style="margin: 0 0 0.5rem; color: var(--text);">No documents yet</h3>
-                    <p style="margin: 0; color: var(--text-muted);">Upload your first PDF to start building your knowledge base</p>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-        return
-
-    st.markdown('<div class="card">', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="card-header"><span class="card-title">Your Documents</span>'
-        f'<span class="stat-badge">{len(documents)} documents</span></div>',
-        unsafe_allow_html=True,
-    )
-
-    for position, document in enumerate(documents):
-        name = document["name"]
-        col1, col2 = st.columns([5, 1])
-        with col1:
-            st.markdown(
-                f"""
-                <div style="display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem 0;">
-                    <div style="width: 40px; height: 40px; border-radius: 8px; background: var(--primary-light); display: flex; align-items: center; justify-content: center; color: var(--primary); font-weight: 600;">📄</div>
-                    <div>
-                        <div style="font-weight: 500; color: var(--text);">{name}</div>
-                        <div style="font-size: 0.8rem; color: var(--text-muted);">{document['chunks']:,} chunks indexed</div>
-                    </div>
+                    <h3 style="margin: 0 0 0.5rem; color: var(--ink);">No documents yet</h3>
+                    <p style="margin: 0; color: var(--muted);">Upload your first PDF to start building your knowledge base</p>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
-        with col2:
-            if st.button("Delete", key=f"delete_{position}_{name}", type="secondary", use_container_width=True):
-                delete_document(name, client=client)
-                path = os.path.join(UPLOAD_DIR, name)
-                if os.path.exists(path):
-                    os.remove(path)
-                st.session_state["flash"] = f"Deleted {name}."
-                st.rerun()
+        return
 
-        if position < len(documents) - 1:
-            st.markdown('<div class="divider" style="margin: 0;"></div>', unsafe_allow_html=True)
+    with st.container(border=True, key="documents_card"):
+        st.markdown(
+            '<div class="card-header"><span class="card-title">Your documents</span>'
+            f'<span class="stat-badge">{len(documents)} indexed</span></div>',
+            unsafe_allow_html=True,
+        )
 
-    st.markdown("</div>", unsafe_allow_html=True)
+        for position, document in enumerate(documents):
+            name = document["name"]
+            col1, col2 = st.columns([5, 1])
+            with col1:
+                st.markdown(
+                    f"""
+                    <div class="doc-row">
+                        <div class="doc-icon">📄</div>
+                        <div>
+                            <div class="doc-name">{name}</div>
+                            <div class="doc-sub">{document['chunks']:,} chunks · page-aware</div>
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            with col2:
+                if st.button("Delete", key=f"delete_{position}_{name}", type="secondary", use_container_width=True):
+                    delete_document(name, client=client)
+                    path = os.path.join(UPLOAD_DIR, name)
+                    if os.path.exists(path):
+                        os.remove(path)
+                    st.session_state["flash"] = f"Deleted {name}."
+                    st.rerun()
+
+            if position < len(documents) - 1:
+                st.markdown('<div class="divider" style="margin: 0;"></div>', unsafe_allow_html=True)
 
 
 render_upload_page()

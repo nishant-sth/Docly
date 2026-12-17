@@ -25,7 +25,9 @@ PIPELINE_BODY: Dict[str, Any] = {
                 "normalization": {"technique": "min_max"},
                 "combination": {
                     "technique": "arithmetic_mean",
-                    "parameters": {"weights": [0.3, 0.7]},
+                    # Tuned in Phase 2: equal weighting had the best recall@1
+                    # and MRR on eval/questions.jsonl (see the guide).
+                    "parameters": {"weights": [0.5, 0.5]},
                 },
             }
         }
@@ -47,14 +49,28 @@ def get_opensearch_client() -> OpenSearch:
 
 
 def ensure_search_pipeline(client: OpenSearch) -> None:
-    """Create the hybrid pipeline the first time we see a cluster."""
+    """Create the hybrid pipeline, or update it when the weights changed.
+
+    The pipeline lives in cluster state, so a code change to PIPELINE_BODY only
+    takes effect after this PUT; without the check the old weights would stay.
+    """
     try:
-        client.transport.perform_request("GET", f"/_search/pipeline/{SEARCH_PIPELINE}")
-    except Exception:
-        client.transport.perform_request(
-            "PUT", f"/_search/pipeline/{SEARCH_PIPELINE}", body=PIPELINE_BODY
+        current = client.transport.perform_request(
+            "GET", f"/_search/pipeline/{SEARCH_PIPELINE}"
         )
-        logger.info("Created search pipeline %s", SEARCH_PIPELINE)
+    except Exception:
+        current = None
+
+    if current is not None:
+        stored = current.get(SEARCH_PIPELINE, {}).get("phase_results_processors")
+        if stored == PIPELINE_BODY["phase_results_processors"]:
+            return
+        logger.info("Updating search pipeline %s to the current weights", SEARCH_PIPELINE)
+
+    client.transport.perform_request(
+        "PUT", f"/_search/pipeline/{SEARCH_PIPELINE}", body=PIPELINE_BODY
+    )
+    logger.info("Wrote search pipeline %s", SEARCH_PIPELINE)
 
 
 def hybrid_search(query_text: str, query_vector: List[float], top_k: int = 5) -> List[Dict[str, Any]]:
