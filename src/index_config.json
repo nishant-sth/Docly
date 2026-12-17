@@ -29,6 +29,12 @@
             },
             "chunk_index": {
                 "type": "integer"
+            },
+            "page": {
+                "type": "integer"
+            },
+            "source_sha256": {
+                "type": "keyword"
             }
         }
     }

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from opensearchpy import OpenSearch, helpers
 
+from src.chunking import Chunk
 from src.constants import EMBEDDING_DIMENSION, INDEX_CONFIG_PATH, OPENSEARCH_INDEX
 from src.opensearch import ensure_search_pipeline, get_opensearch_client
 from src.utils import setup_logging
@@ -39,9 +40,10 @@ def delete_index(client: Optional[OpenSearch] = None) -> None:
 
 
 def bulk_index_documents(
-    chunks: List[str],
+    chunks: List[Chunk],
     embeddings: List[List[float]],
     document_name: str,
+    source_sha256: str,
     client: Optional[OpenSearch] = None,
 ) -> int:
     """Index every chunk of one document.
@@ -55,10 +57,12 @@ def bulk_index_documents(
             "_index": OPENSEARCH_INDEX,
             "_id": f"{document_name}::{position}",
             "_source": {
-                "text": chunk,
+                "text": chunk.text,
+                "page": chunk.page,
                 "embedding": vector,
                 "document_name": document_name,
                 "chunk_index": position,
+                "source_sha256": source_sha256,
             },
         }
         for position, (chunk, vector) in enumerate(zip(chunks, embeddings))
@@ -71,6 +75,23 @@ def bulk_index_documents(
     else:
         logger.info("Indexed %s chunks for %s", indexed, document_name)
     return indexed
+
+
+def find_document_by_sha256(
+    source_sha256: str, client: Optional[OpenSearch] = None
+) -> Optional[str]:
+    """Name of the indexed document with this exact content, if any."""
+    client = client or get_opensearch_client()
+    response = client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "_source": ["document_name"],
+            "size": 1,
+            "query": {"term": {"source_sha256": source_sha256}},
+        },
+    )
+    hits = response["hits"]["hits"]
+    return hits[0]["_source"]["document_name"] if hits else None
 
 
 def delete_document(document_name: str, client: Optional[OpenSearch] = None) -> None:

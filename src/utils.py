@@ -1,11 +1,11 @@
 """Logging and text helpers shared by the ingestion and retrieval code."""
 
+import hashlib
 import logging
 import os
 import re
-from typing import List
 
-from src.constants import CHUNK_OVERLAP, CHUNK_SIZE, LOG_FILE
+from src.constants import LOG_FILE
 
 _logging_ready = False
 
@@ -38,25 +38,6 @@ def clean_text(text: str) -> str:
     return text.strip()
 
 
-def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> List[str]:
-    """Split text into overlapping windows of `chunk_size` words.
-
-    Neighbouring chunks share `overlap` words, so a sentence that falls on a
-    boundary is still complete in at least one chunk.
-    """
-    if chunk_size <= 0:
-        raise ValueError("chunk_size must be positive")
-    if overlap >= chunk_size:
-        raise ValueError("overlap must be smaller than chunk_size")
-
-    words = clean_text(text).split()
-    if not words:
-        return []
-
-    step = chunk_size - overlap
-    chunks = []
-    for start in range(0, len(words), step):
-        chunks.append(" ".join(words[start : start + chunk_size]))
-        if start + chunk_size >= len(words):
-            break
-    return chunks
+def sha256_bytes(data: bytes) -> str:
+    """Content fingerprint of a file, used to spot duplicate uploads."""
+    return hashlib.sha256(data).hexdigest()

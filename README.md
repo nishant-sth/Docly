@@ -18,7 +18,7 @@ flowchart LR
     subgraph Ingestion
         PDF[PDF] --> TXT[Text extraction<br/>+ OCR fallback]
         TXT --> CLEAN[Clean]
-        CLEAN --> CHUNK[Chunk<br/>300 words, 100 overlap]
+        CLEAN --> CHUNK[Chunk<br/>256 tokens, 32 overlap]
         CHUNK --> EMB[Embed<br/>mpnet, 768-d]
         EMB --> IDX[(OpenSearch<br/>text + knn_vector)]
     end
@@ -38,9 +38,9 @@ flowchart LR
 | Step | What happens |
 |---|---|
 | 1 | PDF is saved, text is extracted page by page (OCR when a page has no text layer) |
-| 2 | Text is cleaned and split into overlapping 300-word chunks |
+| 2 | Text is cleaned and split into overlapping 256-token chunks (embedding-model tokens), each tagged with its page |
 | 3 | Each chunk is embedded with `all-mpnet-base-v2` (768-d, L2-normalised) |
-| 4 | Chunks + vectors + `document_name` + `chunk_index` are bulk-indexed |
+| 4 | Chunks + vectors + `document_name` + `chunk_index` + `page` + `source_sha256` are bulk-indexed; a re-upload of identical content is refused |
 | 5 | A question is embedded and searched with **both** BM25 and kNN in one request |
 | 6 | OpenSearch's normalization pipeline min-max scales both score lists and blends them 0.3 / 0.7 |
 | 7 | The top chunks become numbered context in a grounding system prompt |
@@ -103,8 +103,9 @@ Docly/
 │   └── upload_document.py    # Upload → extract → chunk → embed → index; list & delete
 ├── src/
 │   ├── constants.py          # Every tunable value (all env-overridable)
-│   ├── ocr.py                # PDF text extraction with OCR fallback
-│   ├── utils.py              # Logging, text cleaning, chunking
+│   ├── ocr.py                # PDF page extraction with OCR fallback
+│   ├── chunking.py           # Token windows that remember their page
+│   ├── utils.py              # Logging, text cleaning, file fingerprint
 │   ├── embeddings.py         # Model loading + batched, normalised embeddings
 │   ├── index_config.json     # OpenSearch mapping (text + knn_vector + metadata)
 │   ├── opensearch.py         # Client, hybrid-search pipeline, hybrid query
@@ -126,7 +127,7 @@ environment variables:
 |---|---|---|
 | `EMBEDDING_MODEL` | `sentence-transformers/all-mpnet-base-v2` | embedding model |
 | `EMBEDDING_DIMENSION` | `768` | vector size; must match the model **and** the index |
-| `CHUNK_SIZE` / `CHUNK_OVERLAP` | `300` / `100` | words per chunk / shared words |
+| `CHUNK_TOKENS` / `CHUNK_OVERLAP_TOKENS` | `256` / `32` | tokens per chunk / shared tokens |
 | `OLLAMA_MODEL` | `qwen2.5:3b` | chat model |
 | `OPENSEARCH_HOST` / `OPENSEARCH_PORT` | `localhost` / `9200` | cluster address |
 | `OPENSEARCH_INDEX` | `documents` | index name |
