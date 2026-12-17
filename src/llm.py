@@ -5,10 +5,10 @@ from typing import Iterable, List, Optional
 
 import ollama
 
-from src.constants import OLLAMA_MODEL
+from src.constants import MAX_CONTEXT_CHARS, OLLAMA_MODEL
 from src.embeddings import embed_texts
 from src.opensearch import hybrid_search
-from src.prompt import build_messages
+from src.prompt import build_messages, fit_context
 from src.utils import setup_logging
 
 setup_logging()
@@ -27,7 +27,7 @@ def ensure_model_available(model: str = OLLAMA_MODEL) -> None:
 def retrieve_context(query: str, top_k: int) -> List[str]:
     """Embed the question and return the text of the best matching chunks."""
     hits = hybrid_search(query, embed_texts([query])[0], top_k=top_k)
-    return [hit["_source"]["text"] for hit in hits]
+    return fit_context([hit["_source"]["text"] for hit in hits], MAX_CONTEXT_CHARS)
 
 
 def stream_answer(

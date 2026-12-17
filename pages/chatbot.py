@@ -9,6 +9,7 @@ from src.embeddings import get_embedding_model
 from src.ingestion import create_index
 from src.llm import ensure_model_available, stream_answer
 from src.opensearch import get_opensearch_client
+from src.theme import render_page_header
 from src.utils import setup_logging
 
 setup_logging()
@@ -60,11 +61,11 @@ def render_settings() -> None:
 
 
 def render_chatbot_page() -> None:
-    st.title("Chat")
-    st.markdown(
-        '<p style="color: var(--text-muted); margin-top: -0.5rem; margin-bottom: 1.5rem;">'
-        "Ask questions about your uploaded documents</p>",
-        unsafe_allow_html=True,
+    render_page_header(
+        "Chat with your documents",
+        "Ask anything about the PDFs in your knowledge base. Answers are grounded in "
+        "the passages retrieved for each question, and nothing leaves this machine.",
+        "Private · Local · Grounded",
     )
 
     init_state()
@@ -83,6 +84,18 @@ def render_chatbot_page() -> None:
             get_embedding_model()
             ensure_model_available(OLLAMA_MODEL)
         st.session_state["models_ready"] = True
+
+    if not st.session_state["chat_history"]:
+        st.markdown(
+            """
+            <div class="empty-chat">
+                <div class="empty-chat-mark">✦</div>
+                <h3>Your documents are ready</h3>
+                <p>Ask a question below — the answer will cite the pages it came from.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     for message in st.session_state["chat_history"]:
         with st.chat_message(message["role"]):

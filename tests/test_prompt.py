@@ -1,4 +1,4 @@
-from src.prompt import OPEN_SYSTEM_PROMPT, build_messages, format_context
+from src.prompt import OPEN_SYSTEM_PROMPT, build_messages, fit_context, format_context
 
 
 def test_context_is_numbered_in_the_system_prompt():
@@ -34,3 +34,11 @@ def test_without_context_the_model_answers_from_its_own_knowledge():
 
 def test_format_context_numbers_from_one():
     assert format_context(["a", "b"]) == "[1] a\n\n[2] b"
+
+
+def test_fit_context_drops_chunks_beyond_the_budget():
+    assert fit_context(["12345", "67890", "abcde"], max_chars=10) == ["12345", "67890"]
+
+
+def test_fit_context_keeps_the_best_chunk_even_when_it_exceeds_the_budget():
+    assert fit_context(["a" * 50, "b"], max_chars=10) == ["a" * 50]
