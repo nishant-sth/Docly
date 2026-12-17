@@ -1,49 +1,47 @@
+"""PDF text extraction with an OCR fallback for scanned pages."""
+
 import io
 import logging
+
 import pytesseract
 from PIL import Image
 from PyPDF2 import PageObject, PdfReader
+
 from src.utils import clean_text, setup_logging
 
-# Configure logging
 setup_logging()
 logger = logging.getLogger(__name__)
 
 
-def extract_text_from_pdf(file_path: str) -> str:
-    text = ""
-    with open(file_path, "rb") as f:
-        
-        pdf_reader = PdfReader(f)
-        logger.info(f"Opened PDF file for text extraction: {file_path}")
-
-        for page_num in range(len(pdf_reader.pages)):
-            page = pdf_reader.pages[page_num]
+def extract_text(file_path: str) -> str:
+    """Return the cleaned text of a PDF, using OCR on pages without a text layer."""
+    pages = []
+    with open(file_path, "rb") as pdf_file:
+        for page_number, page in enumerate(PdfReader(pdf_file).pages):
             try:
                 page_text = page.extract_text()
-                if page_text:
-                    text += page_text
-                    logger.info(f"Extracted text from page {page_num} without OCR.")
-                else:
-                    logger.info(f"No text found on page {page_num}; attempting OCR.")
-                    text += extract_text_from_images(page)
-            except Exception as e:
-                logger.error(f"Error processing page {page_num}: {e}")
+            except Exception as exc:
+                logger.warning("Could not read page %s of %s: %s", page_number, file_path, exc)
+                page_text = ""
 
-    cleaned_text = clean_text(text)
-    logger.info(f"Completed text extraction for {file_path}")
-    return cleaned_text
+            if page_text and page_text.strip():
+                pages.append(page_text)
+            else:
+                logger.info("No text layer on page %s; running OCR", page_number)
+                pages.append(ocr_page(page))
 
-
-#Extracts text from images on a page using OCR.
-def extract_text_from_images(page: PageObject) -> str:
-    text = ""
-    for image_file_object in page.images:
-        try:
-            image = Image.open(io.BytesIO(image_file_object.data))
-            ocr_text = pytesseract.image_to_string(image)
-            text += ocr_text
-            logger.info("Extracted text from image using OCR.")
-        except Exception as e:
-            logger.error(f"Error processing image for OCR: {e}")
+    text = clean_text("\n".join(pages))
+    logger.info("Extracted %s characters from %s", len(text), file_path)
     return text
+
+
+def ocr_page(page: PageObject) -> str:
+    """OCR every embedded image on one PDF page."""
+    text = []
+    for image_file in page.images:
+        try:
+            image = Image.open(io.BytesIO(image_file.data))
+            text.append(pytesseract.image_to_string(image))
+        except Exception as exc:
+            logger.warning("OCR failed on an image: %s", exc)
+    return "\n".join(text)
