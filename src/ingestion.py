@@ -1,110 +1,100 @@
+"""Index lifecycle: create, index chunks, delete documents, list documents."""
+
 import json
-from src.constants import EMBEDDING_DIMENSION, OPENSEARCH_INDEX, ASSYMETRIC_EMBEDDING
-from typing import Dict, Any, Tuple, List
-from opensearchpy import OpenSearch, helpers
 import logging
-from src.opensearch import get_opensearch_client, create_search_pipeline
+from typing import Any, Dict, List, Optional
+
+from opensearchpy import OpenSearch, helpers
+
+from src.constants import EMBEDDING_DIMENSION, INDEX_CONFIG_PATH, OPENSEARCH_INDEX
+from src.opensearch import ensure_search_pipeline, get_opensearch_client
 from src.utils import setup_logging
 
-# Initialize logger
 setup_logging()
 logger = logging.getLogger(__name__)
 
-# Load the index config for the hybrid search
+
 def load_index_config() -> Dict[str, Any]:
-    
-    with open("src/index_config.json", "r") as f:
-        config = json.load(f)
-        
+    """Read the mapping file and inject the dimension of the active model."""
+    with open(INDEX_CONFIG_PATH, encoding="utf-8") as config_file:
+        config = json.load(config_file)
     config["mappings"]["properties"]["embedding"]["dimension"] = EMBEDDING_DIMENSION
-    return config if isinstance(config, dict) else {}
+    return config
 
 
-def create_index(client: OpenSearch) -> None:
-    index_body = load_index_config()
-    expected_dimension = EMBEDDING_DIMENSION
-    
+def create_index(client: Optional[OpenSearch] = None) -> None:
+    """Create the index and the hybrid-search pipeline if they do not exist."""
+    client = client or get_opensearch_client()
     if not client.indices.exists(index=OPENSEARCH_INDEX):
-        response = client.indices.create(index=OPENSEARCH_INDEX, body=index_body)
-        logger.info(f"Created index {OPENSEARCH_INDEX}: {response}")
-    else:
-        # Check if existing index has correct embedding dimension
-        try:
-            mapping = client.indices.get_mapping(index=OPENSEARCH_INDEX)
-            existing_dimension = mapping[OPENSEARCH_INDEX]["mappings"]["properties"]["embedding"].get("dimension")
-            if existing_dimension != expected_dimension:
-                logger.warning(f"Index dimension mismatch: expected {expected_dimension}, found {existing_dimension}. Recreating index.")
-                client.indices.delete(index=OPENSEARCH_INDEX)
-                response = client.indices.create(index=OPENSEARCH_INDEX, body=index_body)
-                logger.info(f"Recreated index {OPENSEARCH_INDEX} with dimension {expected_dimension}: {response}")
-            else:
-                logger.info(f"Index {OPENSEARCH_INDEX} already exists with correct dimension.")
-        except Exception as e:
-            logger.warning(f"Could not verify index dimension: {e}")
-    
-    # Create search pipeline for hybrid search
-    create_search_pipeline(client)
+        client.indices.create(index=OPENSEARCH_INDEX, body=load_index_config())
+        logger.info("Created index %s", OPENSEARCH_INDEX)
+    ensure_search_pipeline(client)
 
 
-def delete_index(client: OpenSearch) -> None:
-    # Deletes the index in OpenSearch if it exists.
-
+def delete_index(client: Optional[OpenSearch] = None) -> None:
+    client = client or get_opensearch_client()
     if client.indices.exists(index=OPENSEARCH_INDEX):
-        response = client.indices.delete(index=OPENSEARCH_INDEX)
-        logger.info(f"Deleted index {OPENSEARCH_INDEX}: {response}")
-    else:
-        logger.info(f"Index {OPENSEARCH_INDEX} does not exist.")
+        client.indices.delete(index=OPENSEARCH_INDEX)
+        logger.info("Deleted index %s", OPENSEARCH_INDEX)
 
-        
-def bulk_index_documents(documents: List[Dict[str, Any]], client: OpenSearch = None) -> Tuple[int, List[Any]]:
 
-    actions = []
-    if client is None:
-        client = get_opensearch_client()
+def bulk_index_documents(
+    chunks: List[str],
+    embeddings: List[List[float]],
+    document_name: str,
+    client: Optional[OpenSearch] = None,
+) -> int:
+    """Index every chunk of one document.
 
-    for doc in documents:
-        doc_id = doc["doc_id"]
-        embedding_list = doc["embedding"].tolist()
-        document_name = doc["document_name"]
-
-        # Prefix each document's text with "passage: " for the asymmetric embedding model
-        if ASSYMETRIC_EMBEDDING:
-            prefixed_text = f"passage: {doc['text']}"
-        else:
-            prefixed_text = f"{doc['text']}"
-
-        action = {
+    Chunk ids are `document_name::index`, so re-uploading the same file
+    overwrites its chunks instead of duplicating them.
+    """
+    client = client or get_opensearch_client()
+    actions = [
+        {
             "_index": OPENSEARCH_INDEX,
-            "_id": doc_id,
+            "_id": f"{document_name}::{position}",
             "_source": {
-                "text": prefixed_text,
-                "embedding": embedding_list,  # Precomputed embedding
+                "text": chunk,
+                "embedding": vector,
                 "document_name": document_name,
+                "chunk_index": position,
             },
         }
-        actions.append(action)
+        for position, (chunk, vector) in enumerate(zip(chunks, embeddings))
+    ]
 
-    # Perform bulk indexing and capture response details explicitly
-    success, errors = helpers.bulk(client, actions)
-    logger.info(
-        f"Bulk indexed {len(documents)} documents into index {OPENSEARCH_INDEX} with {len(errors)} errors."
+    indexed, errors = helpers.bulk(client, actions)
+    client.indices.refresh(index=OPENSEARCH_INDEX)
+    if errors:
+        logger.warning("Indexed %s chunks for %s (%s errors)", indexed, document_name, len(errors))
+    else:
+        logger.info("Indexed %s chunks for %s", indexed, document_name)
+    return indexed
+
+
+def delete_document(document_name: str, client: Optional[OpenSearch] = None) -> None:
+    """Remove every chunk that belongs to one document."""
+    client = client or get_opensearch_client()
+    client.delete_by_query(
+        index=OPENSEARCH_INDEX,
+        body={"query": {"term": {"document_name": document_name}}},
     )
-    return success, errors
+    client.indices.refresh(index=OPENSEARCH_INDEX)
+    logger.info("Deleted %s from %s", document_name, OPENSEARCH_INDEX)
 
 
-def delete_documents_by_document_name(document_name: str):
-    
-    client = get_opensearch_client()
-    
-    query = {
-        "query": {
-            "term": {
-                "document_name": document_name
-            }
-        }
-    }
-    
-    response = client.delete_by_query(index=OPENSEARCH_INDEX, body=query)
-    logger.info(f"Deleted documents with the name {document_name} from the index {OPENSEARCH_INDEX}.")
-    
-    return response 
+def list_documents(client: Optional[OpenSearch] = None) -> List[Dict[str, Any]]:
+    """Document names currently in the index, with their chunk count."""
+    client = client or get_opensearch_client()
+    response = client.search(
+        index=OPENSEARCH_INDEX,
+        body={
+            "size": 0,
+            "aggs": {"documents": {"terms": {"field": "document_name", "size": 1000}}},
+        },
+    )
+    return [
+        {"name": bucket["key"], "chunks": bucket["doc_count"]}
+        for bucket in response["aggregations"]["documents"]["buckets"]
+    ]

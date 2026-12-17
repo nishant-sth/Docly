@@ -1,18 +1,33 @@
-# Constants
+"""Every tunable value for Docly lives here.
 
-EMBEDDING_MODEL_PATH = "sentence-transformers/all-mpnet-base-v2"  # OR Path of local eg. "embedding_model/"" or the name of SentenceTransformer model eg. "sentence-transformers/all-mpnet-base-v2" from Hugging Face
-ASSYMETRIC_EMBEDDING = False  # Flag for asymmetric embedding
-EMBEDDING_DIMENSION = 768  # Embedding model settings
-TEXT_CHUNK_SIZE = 300  # Maximum number of characters in each text chunk for
+Each value can be overridden with an environment variable, so the same code
+runs on a laptop (defaults) and in a container (compose `environment:`).
+"""
 
-OLLAMA_MODEL_NAME = (
-    "qwen2.5:3b"
-)
+import os
 
-# Logging
-LOG_FILE_PATH = "logs/app.log"  # File path for the application log file
 
-# OpenSearch settings
-OPENSEARCH_HOST = "localhost"  # Hostname for the OpenSearch instance
-OPENSEARCH_PORT = 9200  # Port number for OpenSearch
-OPENSEARCH_INDEX = "documents"  # Index name for storing documents in OpenSearch
+def _env_int(name: str, default: int) -> int:
+    return int(os.getenv(name, str(default)))
+
+
+# --- Embedding model -------------------------------------------------------
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-mpnet-base-v2")
+EMBEDDING_DIMENSION = _env_int("EMBEDDING_DIMENSION", 768)
+
+# --- Chunking (counted in words) -------------------------------------------
+CHUNK_SIZE = _env_int("CHUNK_SIZE", 300)
+CHUNK_OVERLAP = _env_int("CHUNK_OVERLAP", 100)
+
+# --- Chat model (served by Ollama) -----------------------------------------
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
+
+# --- OpenSearch ------------------------------------------------------------
+OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "localhost")
+OPENSEARCH_PORT = _env_int("OPENSEARCH_PORT", 9200)
+OPENSEARCH_INDEX = os.getenv("OPENSEARCH_INDEX", "documents")
+
+# --- Paths -----------------------------------------------------------------
+LOG_FILE = os.getenv("LOG_FILE", "logs/app.log")
+UPLOAD_DIR = os.getenv("UPLOAD_DIR", "uploaded_files")
+INDEX_CONFIG_PATH = os.getenv("INDEX_CONFIG_PATH", "src/index_config.json")

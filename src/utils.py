@@ -1,58 +1,62 @@
+"""Logging and text helpers shared by the ingestion and retrieval code."""
+
 import logging
+import os
 import re
 from typing import List
 
-from src.constants import LOG_FILE_PATH
+from src.constants import CHUNK_OVERLAP, CHUNK_SIZE, LOG_FILE
+
+_logging_ready = False
 
 
 def setup_logging() -> None:
-    """
-    Configures logging settings for the application, specifying log file, format, and level.
-    """
-    logging.basicConfig(
-        filename=LOG_FILE_PATH,
-        filemode="a",
-        format="%(asctime)s - %(levelname)s - %(message)s",
-        level=logging.INFO,
-    )
+    """Log to stdout and to LOG_FILE. Safe to call from every module."""
+    global _logging_ready
+    if _logging_ready:
+        return
+
+    log_dir = os.path.dirname(LOG_FILE)
+    if log_dir:
+        os.makedirs(log_dir, exist_ok=True)
+
+    formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    for handler in (logging.FileHandler(LOG_FILE), logging.StreamHandler()):
+        handler.setFormatter(formatter)
+        root.addHandler(handler)
+    _logging_ready = True
 
 
 def clean_text(text: str) -> str:
-    # Remove hyphens at line breaks (e.g., 'exam-\nple' -> 'example')
-    text = re.sub(r"(\w+)-\n(\w+)", r"\1\2", text)
-
-    # Replace newlines within sentences with spaces
-    text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
-
-    # Replace multiple newlines with a single newline
-    text = re.sub(r"\n+", "\n", text)
-
-    # Remove excessive whitespace
-    text = re.sub(r"[ \t]+", " ", text)
-
-    cleaned_text = text.strip()
-    logging.info("Text cleaned.")
-    return cleaned_text
+    """Repair words broken across lines and normalise whitespace."""
+    text = re.sub(r"(\w+)-\n(\w+)", r"\1\2", text)  # exam-\nple -> example
+    text = re.sub(r"(?<!\n)\n(?!\n)", " ", text)  # single newline -> space
+    text = re.sub(r"\n+", "\n", text)  # collapse blank lines
+    text = re.sub(r"[ \t]+", " ", text)  # collapse runs of spaces
+    return text.strip()
 
 
-def chunk_text(text: str, chunk_size: int, overlap: int = 100) -> List[str]:
+def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> List[str]:
+    """Split text into overlapping windows of `chunk_size` words.
 
-    text = clean_text(text)
-    logging.info("Text prepared for chunking.")
+    Neighbouring chunks share `overlap` words, so a sentence that falls on a
+    boundary is still complete in at least one chunk.
+    """
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    if overlap >= chunk_size:
+        raise ValueError("overlap must be smaller than chunk_size")
 
-    # Tokenize the text into words
-    tokens = text.split(" ")
+    words = clean_text(text).split()
+    if not words:
+        return []
 
+    step = chunk_size - overlap
     chunks = []
-    start = 0
-    while start < len(tokens):
-        end = start + chunk_size
-        chunk_tokens = tokens[start:end]
-        chunk_text = " ".join(chunk_tokens)
-        chunks.append(chunk_text)
-        start = end - overlap  # Move back by 'overlap' tokens
-
-    logging.info(
-        f"Text split into {len(chunks)} chunks with chunk size {chunk_size} and overlap {overlap}."
-    )
+    for start in range(0, len(words), step):
+        chunks.append(" ".join(words[start : start + chunk_size]))
+        if start + chunk_size >= len(words):
+            break
     return chunks

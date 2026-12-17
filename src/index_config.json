@@ -13,16 +13,22 @@
             },
             "embedding": {
                 "type": "knn_vector",
-                "dimension": "{{EMBEDDING_DIMENSION}}",
+                "dimension": 768,
                 "method": {
-                    "engine": "faiss",
-                    "space_type": "l2",
                     "name": "hnsw",
-                    "parameters": {}
+                    "space_type": "cosinesimil",
+                    "engine": "faiss",
+                    "parameters": {
+                        "m": 16,
+                        "ef_construction": 128
+                    }
                 }
             },
             "document_name": {
                 "type": "keyword"
+            },
+            "chunk_index": {
+                "type": "integer"
             }
         }
     }

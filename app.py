@@ -1,7 +1,8 @@
-import logging
 import streamlit as st
-from src.utils import setup_logging
+
+from src.ingestion import list_documents
 from src.theme import apply_theme, render_sidebar
+from src.utils import setup_logging
 
 setup_logging()
 
@@ -13,11 +14,17 @@ st.set_page_config(
 )
 
 apply_theme()
+
+# The sidebar shows the live document count, so it is read once per rerun.
+try:
+    st.session_state["doc_count"] = len(list_documents())
+except Exception:
+    if "doc_count" not in st.session_state:
+        st.session_state["doc_count"] = 0
+
 render_sidebar()
 
-# Define pages with custom labels and icons
 chat_page = st.Page("pages/chatbot.py", title="Chat", icon="💬")
 upload_page = st.Page("pages/upload_document.py", title="Upload Documents", icon="📤")
 
-pg = st.navigation([chat_page, upload_page])
-pg.run()
+st.navigation([chat_page, upload_page]).run()
