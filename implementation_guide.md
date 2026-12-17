@@ -11,8 +11,8 @@
 | Phase | Goal | Status |
 |---|---|---|
 | **0** | Clean baseline: delete dead code, one config file, tests, honest docs | ✅ Done (2026-12-17) |
-| **1** | Ingestion you can explain: token chunking, page numbers, idempotent re-upload | ⬜ Next |
-| **2** | Retrieval you can defend: a small eval set, BM25 vs vector vs hybrid, tuned weights | ⬜ Planned |
+| **1** | Ingestion you can explain: token chunking, page numbers, idempotent re-upload | ✅ Done (2026-12-17) |
+| **2** | Retrieval you can defend: a small eval set, BM25 vs vector vs hybrid, tuned weights | ⬜ Next |
 | **3** | Better retrieval: cross-encoder reranking, multi-query, MMR | ⬜ Planned |
 | **4** | Grounded answers with citations + refusal when the answer isn't in the docs | ⬜ Planned |
 | **5** | Evaluation harness: recall@k / MRR + LLM-as-judge faithfulness, run in CI | ⬜ Planned |
@@ -94,9 +94,10 @@ If you can explain this table out loud, you can explain the project.
 | `pages/chatbot.py` | Chat UI, settings, streaming, session history | where history is trimmed and why the current question is not in `history` |
 | `src/constants.py` | Every tunable value, each overridable by env var | which knobs change quality vs cost |
 | `src/utils.py` | Logging setup, text cleaning, word-window chunking | why overlap exists; what `clean_text` repairs |
-| `src/ocr.py` | PDF → text, OCR fallback per page | when OCR runs and what it costs |
+| `src/ocr.py` | PDF → one cleaned string per page, OCR fallback per page | when OCR runs and what it costs; why empty pages stay in the list |
+| `src/chunking.py` | Token windows via the model tokenizer, each with its page | how a token window becomes text, and how the page is found |
 | `src/embeddings.py` | Model loaded once, batch embedding, L2 normalisation | why vectors are normalised |
-| `src/index_config.json` | OpenSearch mapping: `text` + `knn_vector` + `keyword` + `chunk_index` | what HNSW `m` / `ef_construction` do |
+| `src/index_config.json` | OpenSearch mapping: `text` + `knn_vector` + `keyword` + `chunk_index` + `page` + `source_sha256` | what HNSW `m` / `ef_construction` do |
 | `src/opensearch.py` | Client, hybrid pipeline, hybrid query, kNN fallback | how two scores on different scales get combined |
 | `src/ingestion.py` | Index lifecycle, bulk indexing, delete, list | why ids are `document_name::index` |
 | `src/prompt.py` | Pure prompt building (no I/O, unit tested) | grounding instruction, context numbering, history window |
@@ -104,10 +105,13 @@ If you can explain this table out loud, you can explain the project.
 | `src/theme.py` | CSS + sidebar | — (presentation only) |
 | `tests/` | Fast unit tests (chunking, prompt) | `pytest` runs without any service |
 
-**Upload path:** file saved to `uploaded_files/` → `extract_text()` (OCR per
-page when there is no text layer) → `chunk_text()` → `embed_texts()` (batched,
-normalised) → `bulk_index_documents()` with ids `name::i` → index refreshed →
-page reruns and re-reads the document list from OpenSearch.
+**Upload path:** bytes hashed with SHA-256 and checked against the index (same
+content under another name is refused) → file saved to `uploaded_files/` →
+`extract_pages()` (OCR per page when there is no text layer) → `chunk_pages()`
+(256-token windows with 32-token overlap, page recorded per chunk) →
+`embed_texts()` (batched, normalised) → `bulk_index_documents()` with ids
+`name::i` → index refreshed → page reruns and re-reads the document list from
+OpenSearch.
 
 **Query path:** `stream_answer()` → `retrieve_context()` → embed the question →
 `hybrid_search()` (BM25 + kNN + normalization pipeline) → `build_messages()`
@@ -120,8 +124,9 @@ page reruns and re-reads the document list from OpenSearch.
 
 | Decision | Reason | Trade-off you should name |
 |---|---|---|
-| **Word-window chunking**, 300 words, 100 overlap | Simple, no tokenizer dependency, ~400 tokens fits the embedding model's window | not token-exact; a chunk can split a sentence (Phase 1 fixes with the model tokenizer) |
-| **Overlap 100** | a fact cut by a boundary still appears whole in the neighbouring chunk | ~33% more vectors, more storage and search cost |
+| **Token-window chunking**, 256 tokens, 32 overlap | the model's limit is tokens, so chunks are sized in the unit that is actually bounded; 256 leaves room for the 384-token window | needs the tokenizer at ingestion time; smaller chunks mean more vectors |
+| **Overlap 32 tokens** | a fact cut by a boundary still appears whole in the neighbouring chunk | ~14% more vectors, more storage and search cost |
+| **Page number per chunk** | an answer can be traced back to a page in the PDF | a chunk that crosses a page break is attributed to the page it starts on |
 | **mpnet-base, 768-d, L2-normalised** | strong general-purpose retrieval quality, runs on CPU, no API cost | 420 MB model, ~22 s to embed a 40-page PDF on CPU |
 | **`cosinesimil` + normalised vectors** | with unit vectors, cosine and L2 rank identically; explicit space = no surprises | must re-normalise any new model's output |
 | **One index, hybrid query** | keyword and semantic recall different things; BM25 catches names/acronyms, kNN catches paraphrase | needs the normalization pipeline; two scores must be scaled |
@@ -134,8 +139,8 @@ page reruns and re-reads the document list from OpenSearch.
 Measured on this machine (CPU, `qwen2.5:3b`), 2026-12-17:
 
 ```
-attention-is-all-you-need.pdf → 39,451 chars → 30 chunks (768-d)
-embed 30 chunks: ~22 s   ·   bulk index: ~1 s
+attention-is-all-you-need.pdf → 39,437 chars → 44 chunks of 256 tokens (768-d)
+embed 44 chunks: ~16 s   ·   bulk index: <1 s
 hybrid search (top_k=5): ~20 ms
 generation with 5 chunks (~9.7k chars of context): ~139 s
 generation with no context: a few seconds
@@ -173,7 +178,7 @@ Tesseract is only needed for scanned PDFs: `brew install tesseract`
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 11 fast unit tests, no services required
+python -m pytest -q          # 14 fast unit tests, no services required
 ```
 
 ### In the Base44 sandbox
@@ -191,7 +196,7 @@ docker compose ... exec -T web python -m pytest -q
 
 Everything in `src/constants.py` is overridable, e.g.
 `OPENSEARCH_HOST`, `OPENSEARCH_INDEX`, `OLLAMA_MODEL`, `EMBEDDING_MODEL`,
-`EMBEDDING_DIMENSION`, `CHUNK_SIZE`, `CHUNK_OVERLAP`, `UPLOAD_DIR`, `LOG_FILE`.
+`EMBEDDING_DIMENSION`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `UPLOAD_DIR`, `LOG_FILE`.
 
 > Changing `EMBEDDING_MODEL`/`EMBEDDING_DIMENSION` requires recreating the index
 > (dimension is fixed at index creation). `delete_index()` then re-upload.
@@ -231,6 +236,36 @@ Checkpoint (answer aloud)
 
 Done when: a chunk retrieved for a question can be traced to a page in the PDF,
 and re-uploading the same file does not duplicate vectors.
+
+**Phase 1 results (2026-12-17)**
+
+- `src/chunking.py` chunks with the embedding model's tokenizer: 256 tokens,
+  32 overlap. A chunk's text is sliced back out of the page-joined document, so
+  it is exact, and its page comes from a character offset → page table.
+- `src/ocr.py` returns one cleaned string per page (`extract_pages`), keeping
+  empty pages so page numbers never shift.
+- `page` and `source_sha256` are stored per chunk and in the mapping;
+  `find_document_by_sha256()` refuses an upload whose content is already
+  indexed under another name.
+- Tests: 14 (`tests/test_chunking.py` covers overlap, page attribution, empty
+  pages, invalid overlap).
+
+Word vs token chunking on the two sample PDFs:
+
+| Document | Words (300/100) | Tokens (256/32) |
+|---|---|---|
+| attention-is-all-you-need.pdf (15 pages) | 30 chunks, avg 486 tokens, max 656 | 44 chunks, avg 254, max 259 |
+| climate.pdf (28 pages) | 75 chunks, avg 449, max 680 | 101 chunks, avg 256, max 259 |
+
+The word version looked fine and was silently wrong: a 300-word chunk averages
+~480 mpnet tokens, well past the 384-token window, so the tail of most chunks
+was truncated before embedding while the index still stored the full text.
+That mismatch is the argument for token chunking — the chunk is now exactly
+what the model sees.
+
+Retrieval check after re-indexing: every top-3 hit's opening text was found on
+the page recorded for it (`attention-is-all-you-need.pdf` p.5, p.14, p.15;
+`climate.pdf` p.5, p.24, p.27).
 
 ---
 
@@ -538,3 +573,13 @@ RAG → show the difference → show `pytest -q`.
 - Verified end to end: `attention-is-all-you-need.pdf` → 39,451 chars →
   30 chunks → indexed → hybrid search top_k=5 → grounded answer quoting the
   paper's definition of scaled dot-product attention (~139 s on CPU).
+
+**2026-12-17 — Phase 1 complete**
+- Replaced word chunking with model-token chunking (`src/chunking.py`):
+  256 tokens, 32 overlap, exact text, page per chunk.
+- `src/ocr.py` now returns cleaned text per page; empty pages keep their slot.
+- Added `page` and `source_sha256` to the index mapping and to every chunk;
+  duplicate content under a new name is refused before embedding.
+- Added `tests/test_chunking.py`; suite is now 14 tests (`pytest -q` → 14 passed).
+- Re-indexed both sample PDFs (44 + 101 chunks) and confirmed each top-3 hit's
+  opening text appears on its recorded page.

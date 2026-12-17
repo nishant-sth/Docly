@@ -5,17 +5,19 @@ import os
 
 import streamlit as st
 
+from src.chunking import chunk_pages
 from src.constants import UPLOAD_DIR
 from src.embeddings import embed_texts, get_embedding_model
 from src.ingestion import (
     bulk_index_documents,
     create_index,
     delete_document,
+    find_document_by_sha256,
     list_documents,
 )
-from src.ocr import extract_text
+from src.ocr import extract_pages
 from src.opensearch import get_opensearch_client
-from src.utils import chunk_text, setup_logging
+from src.utils import setup_logging, sha256_bytes
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -31,13 +33,16 @@ def save_uploaded_file(uploaded_file) -> str:
 
 def index_uploaded_file(uploaded_file, client) -> int:
     """Save, extract, chunk, embed and index one PDF. Returns the chunk count."""
+    data = uploaded_file.getvalue()
     path = save_uploaded_file(uploaded_file)
-    text = extract_text(path)
-    if not text.strip():
+    pages = extract_pages(path)
+    if not any(page.strip() for page in pages):
         raise ValueError("no text could be extracted from this PDF")
-    chunks = chunk_text(text)
-    embeddings = embed_texts(chunks)
-    return bulk_index_documents(chunks, embeddings, uploaded_file.name, client=client)
+    chunks = chunk_pages(pages, get_embedding_model().tokenizer)
+    embeddings = embed_texts([chunk.text for chunk in chunks])
+    return bulk_index_documents(
+        chunks, embeddings, uploaded_file.name, sha256_bytes(data), client=client
+    )
 
 
 def render_flash() -> None:
@@ -90,6 +95,13 @@ def render_upload_page() -> None:
         for uploaded_file in uploaded_files:
             if uploaded_file.name in existing:
                 st.warning(f"{uploaded_file.name} is already indexed. Delete it first to replace it.")
+                continue
+            duplicate_of = find_document_by_sha256(sha256_bytes(uploaded_file.getvalue()), client)
+            if duplicate_of:
+                st.warning(
+                    f"{uploaded_file.name} has the same content as {duplicate_of}, "
+                    "which is already indexed."
+                )
                 continue
             with st.spinner(f"Indexing {uploaded_file.name}..."):
                 try:

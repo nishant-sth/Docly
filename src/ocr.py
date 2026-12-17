@@ -2,6 +2,7 @@
 
 import io
 import logging
+from typing import List
 
 import pytesseract
 from PIL import Image
@@ -13,11 +14,16 @@ setup_logging()
 logger = logging.getLogger(__name__)
 
 
-def extract_text(file_path: str) -> str:
-    """Return the cleaned text of a PDF, using OCR on pages without a text layer."""
+def extract_pages(file_path: str) -> List[str]:
+    """Return the cleaned text of every PDF page, in order.
+
+    `pages[0]` is page 1; a page with no readable text stays in the list as an
+    empty string so page numbers never shift. Pages without a text layer are
+    run through OCR.
+    """
     pages = []
     with open(file_path, "rb") as pdf_file:
-        for page_number, page in enumerate(PdfReader(pdf_file).pages):
+        for page_number, page in enumerate(PdfReader(pdf_file).pages, start=1):
             try:
                 page_text = page.extract_text()
             except Exception as exc:
@@ -25,14 +31,18 @@ def extract_text(file_path: str) -> str:
                 page_text = ""
 
             if page_text and page_text.strip():
-                pages.append(page_text)
+                pages.append(clean_text(page_text))
             else:
                 logger.info("No text layer on page %s; running OCR", page_number)
-                pages.append(ocr_page(page))
+                pages.append(clean_text(ocr_page(page)))
 
-    text = clean_text("\n".join(pages))
-    logger.info("Extracted %s characters from %s", len(text), file_path)
-    return text
+    logger.info(
+        "Extracted %s pages (%s characters) from %s",
+        len(pages),
+        sum(len(page) for page in pages),
+        file_path,
+    )
+    return pages
 
 
 def ocr_page(page: PageObject) -> str:

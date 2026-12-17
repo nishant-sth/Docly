@@ -15,9 +15,11 @@ def _env_int(name: str, default: int) -> int:
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-mpnet-base-v2")
 EMBEDDING_DIMENSION = _env_int("EMBEDDING_DIMENSION", 768)
 
-# --- Chunking (counted in words) -------------------------------------------
-CHUNK_SIZE = _env_int("CHUNK_SIZE", 300)
-CHUNK_OVERLAP = _env_int("CHUNK_OVERLAP", 100)
+# --- Chunking (counted in embedding-model tokens) --------------------------
+# 256 tokens fits the model's 384-token window with room for the overlap and
+# keeps a chunk small enough to stay specific in retrieval.
+CHUNK_TOKENS = _env_int("CHUNK_TOKENS", 256)
+CHUNK_OVERLAP_TOKENS = _env_int("CHUNK_OVERLAP_TOKENS", 32)
 
 # --- Chat model (served by Ollama) -----------------------------------------
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
