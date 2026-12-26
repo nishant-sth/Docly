@@ -4,11 +4,30 @@ Each value can be overridden with an environment variable, so the same code
 runs on a laptop (defaults) and in a container (compose `environment:`).
 """
 
+import logging
 import os
 
 
 def _env_int(name: str, default: int) -> int:
     return int(os.getenv(name, str(default)))
+
+
+def _env_int_or_default(name: str, default: int) -> int:
+    """Read an int, falling back to `default` when the value is malformed.
+
+    A typo in a tuning knob must not stop the app from importing: the value is
+    reported and the default is used instead.
+    """
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        logging.getLogger(__name__).warning(
+            "Invalid %s=%r; falling back to %s", name, raw, default
+        )
+        return default
 
 
 # --- Embedding model -------------------------------------------------------
@@ -28,6 +47,12 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:3b")
 # Retrieved chunks are added to the prompt in rank order until this many
 # characters would be exceeded. Context size dominates generation latency.
 MAX_CONTEXT_CHARS = _env_int("MAX_CONTEXT_CHARS", 8000)
+
+# --- Reranking -------------------------------------------------------------
+# Hybrid search fetches RERANK_CANDIDATES cheaply, then a cross-encoder reads
+# each (question, chunk) pair and only the best `top_k` reach the prompt.
+RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-base")
+RERANK_CANDIDATES = _env_int_or_default("RERANK_CANDIDATES", 20)
 
 # --- OpenSearch ------------------------------------------------------------
 OPENSEARCH_HOST = os.getenv("OPENSEARCH_HOST", "localhost")

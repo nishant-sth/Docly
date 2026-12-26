@@ -25,8 +25,10 @@ flowchart LR
 
     subgraph Query
         Q[Question] --> QEMB[Embed]
-        QEMB --> HYB[Hybrid search<br/>BM25 0.3 + kNN 0.7]
-        HYB --> CTX[Top-k chunks]
+        QEMB --> HYB[Hybrid search<br/>BM25 0.5 + kNN 0.5]
+        HYB --> CAND[20 candidates]
+        CAND --> RERANK[Cross-encoder<br/>rerank]
+        RERANK --> CTX[Top-k chunks]
         CTX --> PROMPT[System prompt<br/>numbered context + history]
         PROMPT --> LLM[Ollama<br/>qwen2.5:3b]
         LLM --> ANS[Streamed answer]
@@ -42,9 +44,10 @@ flowchart LR
 | 3 | Each chunk is embedded with `all-mpnet-base-v2` (768-d, L2-normalised) |
 | 4 | Chunks + vectors + `document_name` + `chunk_index` + `page` + `source_sha256` are bulk-indexed; a re-upload of identical content is refused |
 | 5 | A question is embedded and searched with **both** BM25 and kNN in one request |
-| 6 | OpenSearch's normalization pipeline min-max scales both score lists and blends them 0.3 / 0.7 |
-| 7 | The top chunks become numbered context in a grounding system prompt |
-| 8 | The local model streams the answer token by token |
+| 6 | OpenSearch's normalization pipeline min-max scales both score lists and blends them 0.5 / 0.5 |
+| 7 | The top 20 candidates are re-scored by a cross-encoder (`BAAI/bge-reranker-base`) and only the best `top_k` are kept |
+| 8 | The surviving chunks become numbered context in a grounding system prompt |
+| 9 | The local model streams the answer token by token |
 
 ---
 
@@ -55,6 +58,7 @@ flowchart LR
 | UI | Streamlit (multipage, native navigation) |
 | Vector + keyword search | OpenSearch 2.19 (kNN + BM25 + normalization processor) |
 | Embeddings | sentence-transformers `all-mpnet-base-v2`, 768-d |
+| Reranking | sentence-transformers cross-encoder `BAAI/bge-reranker-base` |
 | LLM | Ollama, `qwen2.5:3b` |
 | PDF parsing | PyPDF2 + pytesseract OCR fallback |
 | Tests | pytest |
@@ -95,8 +99,8 @@ python -m pytest -q
 
 [`eval/questions.jsonl`](eval/questions.jsonl) holds 20 questions with their
 expected answer, page and a verbatim evidence phrase. The harness reports
-recall@k and MRR for BM25, kNN and hybrid, sweeps the blend weights and measures
-search latency:
+recall@k and MRR for BM25, kNN, hybrid and hybrid + cross-encoder rerank, sweeps
+the blend weights and measures per-stage latency:
 
 ```bash
 python scripts/evaluate_retrieval.py
@@ -123,6 +127,7 @@ Docly/
 │   ├── embeddings.py         # Model loading + batched, normalised embeddings
 │   ├── index_config.json     # OpenSearch mapping (text + knn_vector + metadata)
 │   ├── opensearch.py         # Client, hybrid-search pipeline, hybrid query
+│   ├── reranking.py          # Cross-encoder re-scoring of the candidate list
 │   ├── ingestion.py          # Index lifecycle, bulk indexing, delete, list
 │   ├── prompt.py             # Prompt building (pure, unit tested)
 │   ├── llm.py                # retrieve → build messages → stream answer
@@ -146,6 +151,8 @@ environment variables:
 | `OPENSEARCH_HOST` / `OPENSEARCH_PORT` | `localhost` / `9200` | cluster address |
 | `OPENSEARCH_INDEX` | `documents` | index name |
 | `MAX_CONTEXT_CHARS` | `8000` | characters of retrieved context sent to the model |
+| `RERANK_MODEL` | `BAAI/bge-reranker-base` | cross-encoder used to re-score candidates |
+| `RERANK_CANDIDATES` | `20` | candidates fetched before reranking |
 
 Changing the embedding model or dimension requires recreating the index, then
 re-uploading the documents.

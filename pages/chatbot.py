@@ -4,7 +4,7 @@ import logging
 
 import streamlit as st
 
-from src.constants import OLLAMA_MODEL
+from src.constants import OLLAMA_MODEL, RERANK_CANDIDATES
 from src.embeddings import get_embedding_model
 from src.ingestion import create_index
 from src.llm import ensure_model_available, stream_answer
@@ -23,13 +23,15 @@ def init_state() -> None:
         st.session_state["top_k"] = 5
     if "temperature" not in st.session_state:
         st.session_state["temperature"] = 0.7
+    if "use_rerank" not in st.session_state:
+        st.session_state["use_rerank"] = True
     if "chat_history" not in st.session_state:
         st.session_state["chat_history"] = []
 
 
 def render_settings() -> None:
     with st.expander("⚙️ Settings", expanded=False):
-        col1, col2, col3 = st.columns(3)
+        col1, col2, col3, col4 = st.columns(4)
         with col1:
             st.session_state["use_rag"] = st.checkbox(
                 "Enable RAG (Document Search)",
@@ -53,6 +55,12 @@ def render_settings() -> None:
                 value=st.session_state["temperature"],
                 step=0.1,
                 help="Higher = more creative, lower = more focused",
+            )
+        with col4:
+            st.session_state["use_rerank"] = st.checkbox(
+                "Rerank results",
+                value=st.session_state["use_rerank"],
+                help=f"Re-score the top {RERANK_CANDIDATES} candidates with a cross-encoder and keep the best matches",
             )
 
         if st.session_state["chat_history"] and st.button("Clear Conversation", use_container_width=True):
@@ -124,6 +132,7 @@ def render_chatbot_page() -> None:
                 top_k=int(st.session_state["top_k"]),
                 temperature=st.session_state["temperature"],
                 history=history,
+                use_rerank=st.session_state["use_rerank"],
             ):
                 answer += token
                 placeholder.markdown(answer + "▌")

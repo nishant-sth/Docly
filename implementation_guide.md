@@ -13,7 +13,7 @@
 | **0** | Clean baseline: delete dead code, one config file, tests, honest docs | ✅ Done (2026-12-17) |
 | **1** | Ingestion you can explain: token chunking, page numbers, idempotent re-upload | ✅ Done (2026-12-17) |
 | **2** | Retrieval you can defend: a small eval set, BM25 vs vector vs hybrid, tuned weights | ✅ Done (2026-12-17) |
-| **3** | Better retrieval: cross-encoder reranking, multi-query, MMR | ⬜ Next |
+| **3** | Better retrieval: cross-encoder reranking, multi-query, MMR | 🚧 In progress — reranking done, multi-query + MMR next |
 | **4** | Grounded answers with citations + refusal when the answer isn't in the docs | ⬜ Planned |
 | **5** | Evaluation harness: recall@k / MRR + LLM-as-judge faithfulness, run in CI | ⬜ Planned |
 | **6** | Production hardening: API layer, health checks, limits, logging, deploy | ⬜ Planned |
@@ -34,14 +34,17 @@ prompt → a local Ollama model answers from that context, streamed token by tok
 Everything runs locally: no API keys, no document leaves the machine.
 
 ```
-PDF ──► extract text ──► clean ──► chunk (300 words, 100 overlap)
+PDF ──► extract text ──► clean ──► chunk (256 tokens, 32 overlap)
                                         │
                                         ├─► embed (all-mpnet-base-v2, 768-d, normalised)
                                         ▼
                               OpenSearch index "documents"
-                              { text, embedding, document_name, chunk_index }
+                              { text, embedding, document_name, chunk_index, page }
                                         ▲
-question ──► embed ──► hybrid search (BM25 0.3 + kNN 0.7, min-max normalised)
+question ──► embed ──► hybrid search (BM25 0.5 + kNN 0.5, min-max normalised)
+                                        │  20 candidates
+                                        ▼
+                     cross-encoder rerank (bge-reranker-base) ──► top_k chunks
                                         │
                                         ▼
                      prompt = system + numbered context + history + question
@@ -99,6 +102,7 @@ If you can explain this table out loud, you can explain the project.
 | `src/embeddings.py` | Model loaded once, batch embedding, L2 normalisation | why vectors are normalised |
 | `src/index_config.json` | OpenSearch mapping: `text` + `knn_vector` + `keyword` + `chunk_index` + `page` + `source_sha256` | what HNSW `m` / `ef_construction` do |
 | `src/opensearch.py` | Client, hybrid pipeline, hybrid query, kNN fallback | how two scores on different scales get combined |
+| `src/reranking.py` | Cross-encoder that re-scores the top candidates | bi-encoder vs cross-encoder; why reranking cannot replace retrieval |
 | `src/ingestion.py` | Index lifecycle, bulk indexing, delete, list | why ids are `document_name::index` |
 | `src/prompt.py` | Pure prompt building (no I/O, unit tested) | grounding instruction, context numbering, history window |
 | `src/llm.py` | The RAG call: retrieve → build messages → stream tokens | the full query path in 4 steps |
@@ -114,9 +118,10 @@ content under another name is refused) → file saved to `uploaded_files/` →
 OpenSearch.
 
 **Query path:** `stream_answer()` → `retrieve_context()` → embed the question →
-`hybrid_search()` (BM25 + kNN + normalization pipeline) → `build_messages()`
-(system with numbered context, last 10 messages, new question) →
-`ollama.chat(stream=True)` → tokens yielded to the UI.
+`hybrid_search()` (BM25 + kNN + normalization pipeline, 20 candidates) →
+`rerank()` (cross-encoder re-scores each candidate against the question, keeps
+`top_k`) → `build_messages()` (system with numbered context, last 10 messages,
+new question) → `ollama.chat(stream=True)` → tokens yielded to the UI.
 
 ---
 
@@ -131,6 +136,7 @@ OpenSearch.
 | **`cosinesimil` + normalised vectors** | with unit vectors, cosine and L2 rank identically; explicit space = no surprises | must re-normalise any new model's output |
 | **One index, hybrid query** | keyword and semantic recall different things; BM25 catches names/acronyms, kNN catches paraphrase | needs the normalization pipeline; two scores must be scaled |
 | **Weights 0.5 BM25 / 0.5 kNN** | measured best of three settings on the Phase 2 eval set (recall@1 0.75, MRR 0.81) | keyword and vector scores are min-max normalised before blending; the winning weights are one `PUT` away from the default |
+| **Cross-encoder rerank of 20 candidates** | the first stage is cheap but order-blind: a cross-encoder reads question and chunk together and is far more precise | ~5.5 s per question on CPU (bge-base) and a 1.1 GB model; it can only reorder what retrieval already found |
 | **Grounded system prompt + refusal** | answers must come from the user's documents; saying "not found" beats hallucinating | weaker answers on questions the docs only partly cover |
 | **Streaming** | first token in ~1 s feels far better than a 30 s blank screen | harder error handling mid-stream |
 | **Last 10 messages of history** | follow-up questions ("and its complexity?") need context | costs prompt tokens; long sessions get truncated, not summarised (Phase 4) |
@@ -197,7 +203,7 @@ docker compose ... exec -T web python -m pytest -q
 Everything in `src/constants.py` is overridable, e.g.
 `OPENSEARCH_HOST`, `OPENSEARCH_INDEX`, `OLLAMA_MODEL`, `EMBEDDING_MODEL`,
 `EMBEDDING_DIMENSION`, `CHUNK_TOKENS`, `CHUNK_OVERLAP_TOKENS`, `MAX_CONTEXT_CHARS`,
-`UPLOAD_DIR`, `LOG_FILE`.
+`RERANK_MODEL`, `RERANK_CANDIDATES`, `UPLOAD_DIR`, `LOG_FILE`.
 
 > Changing `EMBEDDING_MODEL`/`EMBEDDING_DIMENSION` requires recreating the index
 > (dimension is fixed at index creation). `delete_index()` then re-upload.
@@ -326,6 +332,67 @@ Checkpoint
 Done when: metrics from Phase 2 improve, and you can explain *which* change
 caused it.
 
+**Phase 3 results — task 1 (reranking), 2026-12-17**
+
+- `src/reranking.py`: `rerank(query, hits, top_n)` scores each
+  `(question, chunk)` pair with a cached cross-encoder and keeps the best
+  `top_n`; `rank_by_scores()` is the pure ordering step and is unit tested.
+- `retrieve_context()` now fetches `RERANK_CANDIDATES` (20) and reranks to
+  `top_k`. Settings has a **Rerank results** toggle, so the difference can be
+  demoed live.
+- The eval harness gained two rows that make the attribution honest:
+  `hybrid (20 candidates)` (same depth, no reranking) and `hybrid + rerank`,
+  plus per-stage latency. Without the first row, any gain could be blamed on
+  fetching 20 instead of 10.
+
+Reranking 20 → 10 candidates, 20 questions:
+
+| mode | recall@1 | recall@3 | recall@5 | recall@10 | MRR |
+|---|---|---|---|---|---|
+| hybrid (top 10) | 0.75 | 0.85 | 0.90 | 0.90 | 0.81 |
+| hybrid (20 candidates, no rerank) | 0.80 | 0.85 | 0.90 | 0.90 | 0.84 |
+| **hybrid + rerank (bge-base)** | 0.70 | **0.90** | 0.90 | **1.00** | 0.81 |
+
+Reranker comparison (same candidates, same questions):
+
+| reranker | recall@1 | recall@3 | recall@5 | recall@10 | MRR | ms/query |
+|---|---|---|---|---|---|---|
+| `ms-marco-MiniLM-L-6-v2` | 0.60 | 0.85 | 0.85 | 0.95 | 0.74 | 829 |
+| `ms-marco-MiniLM-L-12-v2` | 0.60 | 0.80 | 0.85 | 0.90 | 0.72 | 1,778 |
+| **`BAAI/bge-reranker-base`** | 0.70 | 0.90 | 0.90 | 1.00 | 0.81 | 5,521 |
+
+Stage latency (mean per question, 20 candidates): hybrid search 17 ms,
+bge rerank 5,521 ms.
+
+What the numbers say:
+
+- **Only bge-base improved the Phase 2 metrics.** recall@3 0.85 → 0.90 and
+  recall@10 0.90 → **1.00**: the two questions Phase 2 could not retrieve at
+  all (`attn-02` dmodel = 512, `attn-08` 28.4 BLEU) now reach the top 10. At
+  the app's default `top_k = 5` recall is unchanged at 0.90.
+- **The MS MARCO MiniLM models lost to the first stage.** They are trained on
+  web question–passage pairs and systematically prefer a fluent neighbouring
+  passage over the chunk that holds the exact figure; L-12 was both slower and
+  worse than L-6, so "bigger" is not "better".
+- **recall@1 dipped 0.75 → 0.70 and MRR 0.81 (vs 0.84 for the un-reranked
+  20-candidate list).** The metric only counts a chunk containing the verbatim
+  evidence phrase. The cross-encoder often puts the adjacent chunk first — e.g.
+  for "why is the dot product scaled?" it prefers "we suspect that for large
+  values of dk the dot products grow large" over the definition sentence. Both
+  answer the question; the phrase-exact metric calls one of them a miss. A
+  page-level check (same document + expected page) showed no top-1 gain either
+  (0.35 vs 0.35), so the honest statement is: **reranking bought depth, not
+  top-1 precision, on this corpus.**
+- **The cost is real but small relative to generation:** 5.5 s of rerank on top
+  of 17 ms of search, against ~139 s of CPU generation — about 4% of the wait.
+  It is worth it when `top_k` is raised; at `top_k = 5` it is neutral.
+- Default is bge-base with the toggle on, because it is the configuration that
+  never loses a question at k = 10. Set `RERANK_MODEL` to a MiniLM cross-encoder
+  for a faster, weaker rerank.
+
+Next in this phase: multi-query with RRF, then MMR to stop near-duplicate
+chunks from filling the context.
+
 ---
 
 ### Phase 4 — Grounded answers with citations
@@ -426,7 +493,8 @@ does not lose data.
 > OpenSearch. At query time I embed the question and run a hybrid search — BM25
 > for keywords, kNN for meaning — in a single OpenSearch request, with a
 > normalisation pipeline that min-max scales both score lists and blends them
-> 0.3/0.7. The top chunks become numbered context in a system prompt that tells
+> 0.5/0.5. I fetch 20 candidates and rerank them with a cross-encoder, which
+> took recall@10 from 0.90 to 1.00 on my eval set. The top chunks become numbered context in a system prompt that tells
 > the model to answer only from that context, and a local qwen2.5:3b model
 > streams the answer. I kept it framework-free so every step is visible, and I'm
 > building an evaluation set with recall@k and MRR so the retrieval choices are
@@ -519,8 +587,10 @@ built, measured, or deliberately kept.
 ### 7.4 If they ask "what would you improve next?"
 
 Pick from the phase plan and give a reason tied to a measurement:
-"Reranking the top 20 with a cross-encoder — my recall@20 is much higher than
-recall@5, so the candidates are there and the ranking is the bottleneck."
+"I benchmarked three cross-encoder rerankers. Only bge-base beat my hybrid
+baseline — recall@10 went from 0.90 to 1.00 and it recovered the two table
+questions I was missing, but top-1 did not improve. So the next fix is query
+understanding (multi-query with RRF) and MMR, not a bigger reranker."
 That sentence is worth more than any feature list.
 
 ---
@@ -602,6 +672,19 @@ RAG → show the difference → show `pytest -q`.
   rank order via `fit_context`, with two unit tests.
 - Suite is now 16 tests; measured numbers are in §11.
 
+**2026-12-17 — Phase 3 started (cross-encoder reranking)**
+- Added `src/reranking.py`: cached cross-encoder, `rerank(query, hits, top_n)`,
+  and a pure `rank_by_scores()` with 3 unit tests (suite now 19).
+- `retrieve_context()` fetches 20 candidates and reranks them to `top_k`;
+  Settings has a **Rerank results** toggle.
+- Benchmarking three rerankers showed only `BAAI/bge-reranker-base` improved
+  the Phase 2 metrics: recall@3 0.85 → 0.90, recall@10 0.90 → **1.00** (both
+  Phase 2 misses recovered), recall@5 unchanged, recall@1 0.75 → 0.70. The
+  MS MARCO MiniLM models lost to the un-reranked list.
+- Cost measured per stage: hybrid search 17 ms, rerank 5.5 s per question on
+  CPU — ~4% of a ~139 s generation. Default reranker is bge-base; details and
+  the model comparison are in the Phase 3 section.
+
 ---
 
 ## 11. Retrieval evaluation — measured (Phase 2)
@@ -665,3 +748,20 @@ python scripts/evaluate_retrieval.py
 - **Latency is not the bottleneck** (≈10 ms). Generation is: `MAX_CONTEXT_CHARS`
   now caps context at 8000 characters (~5 chunks) in rank order, so a higher
   `top_k` cannot silently make answers 3× slower.
+
+### Phase 3 — cross-encoder reranking (measured)
+
+`python scripts/evaluate_retrieval.py` now also prints `hybrid (20 candidates)`
+(no rerank) and `hybrid + rerank`, plus the rerank stage latency. Reranking
+20 → 10 candidates with the default `BAAI/bge-reranker-base`:
+
+| mode | recall@1 | recall@3 | recall@5 | recall@10 | MRR |
+|---|---|---|---|---|---|
+| hybrid (top 10) | 0.75 | 0.85 | 0.90 | 0.90 | 0.81 |
+| hybrid (20 candidates, no rerank) | 0.80 | 0.85 | 0.90 | 0.90 | 0.84 |
+| hybrid + rerank | 0.70 | **0.90** | 0.90 | **1.00** | 0.81 |
+
+Latency per question: hybrid search over 20 candidates 17 ms, rerank 5,521 ms.
+The full reranker comparison (MiniLM-L-6, MiniLM-L-12, bge-base) and the
+interpretation — reranking bought recall depth, not top-1 precision — are in
+the Phase 3 section above.
